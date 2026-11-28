@@ -102,6 +102,74 @@ const sfx = {
   over : () => { beep(392,0.12,'triangle',0.04); setTimeout(()=>beep(294,0.2,'triangle',0.035),140); },
 };
 
+// ── Música procedural (WebAudio, sense assets) ────────────────────────
+const MUSIC = {
+  enabled: true, step: 0, nextTime: 0, timer: null,
+  bpm: 104,
+  // 32 corxeres = 4 compassos. MIDI; null = silenci.
+  mel: [
+    74,null,78,81,  78,null,76,74,
+    76,null,78,76,  74,null,null,null,
+    81,null,83,81,  78,null,76,74,
+    76,78,76,74,    69,null,null,null,
+  ],
+  bass: [50,50,45,45, 47,47,43,50],
+};
+const mtof = m => 440 * Math.pow(2, (m-69)/12);
+
+function audioCtx(){
+  if(!AC){ try{ AC = new (window.AudioContext||window.webkitAudioContext)(); }catch(e){ AC=null; } }
+  return AC;
+}
+function musicNote(midi, t, dur, type, gain){
+  const ac = audioCtx(); if(!ac) return;
+  try{
+    const o=ac.createOscillator(), g=ac.createGain();
+    o.type=type;
+    o.frequency.value = midi ? mtof(midi) : 1500;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(gain, t+0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, t+dur);
+    o.connect(g); g.connect(ac.destination);
+    o.start(t); o.stop(t+dur+0.06);
+  }catch(e){}
+}
+function musicStart(){
+  const ac = audioCtx(); if(!ac || MUSIC.timer) return;
+  if(ac.state === 'suspended' && ac.resume) ac.resume();
+  MUSIC.nextTime = ac.currentTime + 0.08;
+  MUSIC.step = 0;
+  MUSIC.timer = setInterval(musicTick, 30);
+}
+function musicStop(){
+  if(MUSIC.timer){ clearInterval(MUSIC.timer); MUSIC.timer = null; }
+}
+function musicTick(){
+  const ac = AC; if(!ac) return;
+  const spb = (60 / MUSIC.bpm) / 2;          // corxera
+  while(MUSIC.nextTime < ac.currentTime + 0.25){
+    const s = MUSIC.step % 32;
+    if(MUSIC.enabled){
+      const m = MUSIC.mel[s];
+      if(m != null){
+        musicNote(m, MUSIC.nextTime, spb*0.85, 'triangle', 0.030);
+        musicNote(m+12, MUSIC.nextTime, spb*0.40, 'sine', 0.010);
+      }
+      if(s % 4 === 0){
+        const b = MUSIC.bass[(MUSIC.step >> 2) % MUSIC.bass.length];
+        musicNote(b, MUSIC.nextTime, spb*3.2, 'sine', 0.050);
+      }
+      if(s % 8 === 0) musicNote(null, MUSIC.nextTime, 0.05, 'square', 0.012);
+    }
+    MUSIC.nextTime += spb;
+    MUSIC.step++;
+  }
+}
+function musicToggle(){
+  MUSIC.enabled = !MUSIC.enabled;
+  if(MUSIC.enabled) musicStart();
+}
+
 // ── Entrada ───────────────────────────────────────────────────────────
 function canvasPoint(ev){
   const r = cv.getBoundingClientRect();
@@ -111,6 +179,9 @@ function canvasPoint(ev){
 }
 
 function onTap(x,y){
+  // icona de so (baix a l'esquerra)
+  if(x < 62 && y > H - 64){ musicToggle(); return; }
+
   if(S.mode==='intro'){ startGame(); return; }
   if(S.mode==='over'){ reset(); startGame(); return; }
   if(S.mode!=='play') return;
@@ -214,6 +285,7 @@ function burst(x,y,color,n){
 
 function startGame(){ S.mode='play'; S.phase='feed'; S.t=0; S.left=CFG.duration;
   if(!AC){ try{ AC=new (window.AudioContext||window.webkitAudioContext)(); }catch(e){} }
+  musicStart();
 }
 
 // ── Update ────────────────────────────────────────────────────────────
@@ -304,85 +376,149 @@ function drawBackground(){
   ctx.restore();
 }
 
-function drawTio(){
+function drawTio(ox, oy, sc, meter){
+  ox = ox || 0; oy = oy || 0; sc = sc || 1; meter = meter !== false;
   const cx = W/2;
-  const baseY = H*0.70;
+  const baseY = H*0.60;
   const wobble = S.phase==='whack' ? Math.sin(now()*22)*3 : Math.sin(now()*2)*1.2;
   const angry = S.phase === 'penalty';
+  const full  = S.belly > 70 || S.tioMood > 0.4;
 
   ctx.save();
-  ctx.translate(cx + (S.shake? rnd(-S.shake,S.shake):0), baseY + wobble);
+  ctx.translate(cx + ox + (S.shake? rnd(-S.shake,S.shake):0), baseY + oy + wobble);
+  if(sc !== 1) ctx.scale(sc, sc);
 
-  // ombra
-  ctx.fillStyle='rgba(0,0,0,0.45)';
-  ctx.beginPath(); ctx.ellipse(0, 26, 132, 20, 0, 0, 7); ctx.fill();
+  // ── ombra a terra
+  ctx.fillStyle='rgba(0,0,0,0.5)';
+  ctx.beginPath(); ctx.ellipse(0, 98, 168, 21, 0, 0, 7); ctx.fill();
 
-  // tronc
-  const w=250, h=112, r=52, y=-h/2;
+  // ── les quatre potes
+  const legs = [-108, -62, 62, 108];
+  legs.forEach((lx, i) => {
+    const back = i < 2;
+    ctx.fillStyle = back ? '#553318' : '#7a4d26';
+    ctx.beginPath();
+    ctx.moveTo(lx-14, 40); ctx.lineTo(lx+14, 40);
+    ctx.lineTo(lx+9, 92);  ctx.lineTo(lx-9, 92);
+    ctx.closePath(); ctx.fill();
+    // peülla
+    ctx.fillStyle = '#3d2410';
+    ctx.beginPath(); ctx.ellipse(lx, 93, 10, 5, 0, 0, 7); ctx.fill();
+  });
+
+  // ── bastó (el pal amb què es toca)
+  ctx.save();
+  ctx.translate(186, 66); ctx.rotate(-0.20);
+  ctx.fillStyle='#8a5a2c'; roundRect(-6,-104,12,168,5); ctx.fill();
+  ctx.fillStyle='#6d4522'; roundRect(-6,-104,12,14,5); ctx.fill();
+  ctx.strokeStyle='rgba(60,38,18,0.5)'; ctx.lineWidth=2;
+  ctx.beginPath(); ctx.moveTo(-2,-70); ctx.lineTo(-2,50); ctx.stroke();
+  ctx.restore();
+
+  // ── tronc
+  const w=300, h=112, r=56, y=-h/2;
   const g = ctx.createLinearGradient(0,y,0,y+h);
-  g.addColorStop(0,'#b57c42'); g.addColorStop(0.5,'#96622f'); g.addColorStop(1,'#6d4522');
+  g.addColorStop(0,'#c08a4e'); g.addColorStop(0.45,'#9a6631'); g.addColorStop(1,'#6d4522');
   ctx.fillStyle=g;
   roundRect(-w/2, y, w, h, r); ctx.fill();
 
   // escorça
-  ctx.strokeStyle='rgba(60,38,18,0.55)'; ctx.lineWidth=3;
+  ctx.strokeStyle='rgba(70,44,20,0.45)'; ctx.lineWidth=3;
   for(let i=-3;i<=3;i++){
     const yy = y + h*0.5 + i*15;
-    ctx.beginPath(); ctx.moveTo(-w/2+40, yy); ctx.quadraticCurveTo(0, yy+6, w/2-40, yy); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-w/2+50, yy);
+    ctx.quadraticCurveTo(-20, yy+7, w/2-30, yy); ctx.stroke();
   }
 
-  // anells dels extrems
-  ctx.strokeStyle='rgba(60,38,18,0.7)'; ctx.lineWidth=4;
-  ctx.beginPath(); ctx.ellipse(-w/2+22, 0, 15, 46, 0, 0, 7); ctx.stroke();
-  ctx.beginPath(); ctx.ellipse( w/2-22, 0, 15, 46, 0, 0, 7); ctx.stroke();
+  // anells dels extrems (esquerra visible)
+  ctx.strokeStyle='rgba(70,44,20,0.75)'; ctx.lineWidth=4;
+  ctx.beginPath(); ctx.ellipse(-w/2+18, 0, 13, 44, 0, 0, 7); ctx.stroke();
+  ctx.beginPath(); ctx.ellipse(-w/2+18, 0, 6, 22, 0, 0, 7); ctx.stroke();
 
-  // cara
-  const eyeY = -16;
-  ctx.fillStyle='#1a1208';
+  // ── cara pintada (esquerra)
+  const fx = -78, eyeY = -18;
+  // galtes vermelles
+  ctx.fillStyle='rgba(226,88,74,0.55)';
+  ctx.beginPath(); ctx.ellipse(fx-38, 12, 15, 10, 0, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(fx+38, 12, 15, 10, 0, 0, 7); ctx.fill();
+
   // ulls
-  ctx.beginPath(); ctx.arc(-38, eyeY, 9, 0, 7); ctx.fill();
-  ctx.beginPath(); ctx.arc( 38, eyeY, 9, 0, 7); ctx.fill();
-  // brillo
-  ctx.fillStyle='rgba(255,255,255,0.85)';
-  ctx.beginPath(); ctx.arc(-35, eyeY-3, 3, 0, 7); ctx.fill();
-  ctx.beginPath(); ctx.arc( 41, eyeY-3, 3, 0, 7); ctx.fill();
+  ctx.fillStyle='#1a1208';
+  ctx.beginPath(); ctx.arc(fx-30, eyeY, 10, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.arc(fx+30, eyeY, 10, 0, 7); ctx.fill();
+  ctx.fillStyle='rgba(255,255,255,0.9)';
+  ctx.beginPath(); ctx.arc(fx-27, eyeY-4, 3.5, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.arc(fx+33, eyeY-4, 3.5, 0, 7); ctx.fill();
 
   // celles
   ctx.strokeStyle='#1a1208'; ctx.lineWidth=5; ctx.lineCap='round';
-  ctx.beginPath(); ctx.moveTo(-52,eyeY-20); ctx.lineTo(-26,eyeY-16+(angry?6:0)); ctx.stroke();
-  ctx.beginPath(); ctx.moveTo( 52,eyeY-20); ctx.lineTo( 26,eyeY-16+(angry?6:0)); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(fx-46,eyeY-22); ctx.lineTo(fx-18,eyeY-18+(angry?8:0)); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(fx+46,eyeY-22); ctx.lineTo(fx+18,eyeY-18+(angry?8:0)); ctx.stroke();
 
   // boca
   ctx.beginPath();
-  if(angry){ // emprenyat
+  if(angry){
     ctx.lineWidth=6; ctx.strokeStyle='#1a1208';
-    ctx.moveTo(-26, 26); ctx.quadraticCurveTo(0, 10, 26, 26); ctx.stroke();
-  } else if(S.belly > 70 || S.tioMood > 0.4){
-    ctx.ellipse(0, 24, 30, 20, 0, 0, Math.PI); ctx.fillStyle='#2b1a0c'; ctx.fill();
+    ctx.moveTo(fx-22, 34); ctx.quadraticCurveTo(fx, 18, fx+22, 34); ctx.stroke();
+  } else if(full){
+    // boca oberta (content / a punt de cagar)
+    ctx.fillStyle='#2b1a0c';
+    ctx.ellipse(fx, 30, 26, 17, 0, 0, Math.PI); ctx.fill();
+    ctx.fillStyle='#d9645a';
+    ctx.beginPath(); ctx.ellipse(fx, 40, 12, 6, 0, 0, Math.PI); ctx.fill();
   } else {
     ctx.lineWidth=6; ctx.strokeStyle='#1a1208';
-    ctx.moveTo(-22, 18); ctx.quadraticCurveTo(0, 36, 22, 18); ctx.stroke();
+    ctx.moveTo(fx-24, 24); ctx.quadraticCurveTo(fx, 42, fx+24, 24); ctx.stroke();
   }
 
-  // barretina (manta vermella)
+  // ── barretina
   ctx.save();
-  ctx.translate(0, y+4);
-  const bg = ctx.createLinearGradient(0,-26,0,18);
-  bg.addColorStop(0,'#d94a3d'); bg.addColorStop(1,'#a82f26');
+  ctx.translate(fx, y - 2); ctx.rotate(-0.10);
+  const bg = ctx.createLinearGradient(0,-46,0,8);
+  bg.addColorStop(0,'#d94a3d'); bg.addColorStop(1,'#9e2f26');
   ctx.fillStyle=bg;
   ctx.beginPath();
-  ctx.moveTo(-w/2-6, 10);
-  ctx.quadraticCurveTo(0, -34, w/2+6, 10);
-  ctx.lineTo(w/2+2, 22);
-  ctx.quadraticCurveTo(0, -16, -w/2-2, 22);
+  ctx.moveTo(-74, 8);
+  ctx.quadraticCurveTo(-70,-46, -4,-40);
+  ctx.quadraticCurveTo(38,-34, 34,6);
   ctx.closePath(); ctx.fill();
-  // sanefa
-  ctx.fillStyle='rgba(242,193,78,0.9)';
-  ctx.fillRect(-w/2-2, 18, w+4, 5);
+  // punta caiguda (la gràcia de la barretina)
+  ctx.beginPath();
+  ctx.moveTo(-74, 8);
+  ctx.quadraticCurveTo(-112,-4, -92,-26);
+  ctx.quadraticCurveTo(-80,-8, -66,6);
+  ctx.closePath(); ctx.fill();
+  // banda
+  ctx.fillStyle='#7d241c';
+  roundRect(-76, -2, 112, 12, 6); ctx.fill();
   ctx.restore();
 
-  // barra de la panxa
-  drawBellyMeter(0, 78);
+  // ── manta que tapa la meitat dreta
+  ctx.save();
+  const mg = ctx.createLinearGradient(40,-70,120,70);
+  mg.addColorStop(0,'#c0392b'); mg.addColorStop(0.55,'#a82f26'); mg.addColorStop(1,'#8e241c');
+  ctx.fillStyle=mg;
+  ctx.beginPath();
+  ctx.moveTo(-6, -58);
+  ctx.quadraticCurveTo(70, -74, 152, -50);
+  ctx.lineTo(160, 52);
+  ctx.quadraticCurveTo(90, 74, 4, 56);
+  ctx.closePath(); ctx.fill();
+  // plecs
+  ctx.strokeStyle='rgba(90,20,14,0.45)'; ctx.lineWidth=3;
+  for(let i=0;i<4;i++){
+    const px = 20 + i*36;
+    ctx.beginPath(); ctx.moveTo(px, -52); ctx.quadraticCurveTo(px+4, 0, px-2, 58); ctx.stroke();
+  }
+  // sanefa daurada
+  ctx.strokeStyle='rgba(242,193,78,0.85)'; ctx.lineWidth=5;
+  ctx.beginPath(); ctx.moveTo(2, 56); ctx.quadraticCurveTo(90, 76, 160, 52); ctx.stroke();
+  ctx.restore();
+
+  // ── barra de la panxa
+  if(meter){
+    drawBellyMeter(0, 116);
+  }
 
   ctx.restore();
 }
@@ -402,7 +538,7 @@ function drawBellyMeter(x,y){
   roundRect(0,0,w,h,7); ctx.stroke();
 
   ctx.fillStyle='#8a7a68'; ctx.font='11px ui-monospace,monospace';
-  ctx.textAlign='left'; ctx.fillText('PANXA', 0, -7);
+  ctx.textAlign='left'; ctx.fillText('EL TIÓ · PANXA', 0, -7);
   if(p>=1){
     ctx.fillStyle='#f2c14e'; ctx.textAlign='right';
     ctx.fillText('A TOCAR!', w, -7);
@@ -506,6 +642,29 @@ function drawFloats(){
   });
 }
 
+function drawMusicIcon(){
+  const x = 34, y = H - 34;
+  ctx.save();
+  ctx.globalAlpha = 0.8;
+  ctx.strokeStyle = '#6b5c4c'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(x, y, 16, 0, 7); ctx.stroke();
+
+  ctx.fillStyle = MUSIC.enabled ? '#f2c14e' : '#5b4f42';
+  ctx.beginPath(); ctx.arc(x-4, y+5, 4.5, 0, 7); ctx.fill();
+  ctx.fillRect(x-1, y-10, 2.5, 15);
+  ctx.beginPath();
+  ctx.moveTo(x+1.5, y-10);
+  ctx.quadraticCurveTo(x+10, y-7, x+8, y-1);
+  ctx.quadraticCurveTo(x+5, y-6, x+1.5, y-5);
+  ctx.fill();
+
+  if(!MUSIC.enabled){
+    ctx.strokeStyle = '#e74c3c'; ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.moveTo(x-13,y-13); ctx.lineTo(x+13,y+13); ctx.stroke();
+  }
+  ctx.restore();
+}
+
 function drawHUD(){
   // puntuació
   ctx.save();
@@ -542,34 +701,52 @@ function drawHUD(){
 
 function drawIntro(){
   ctx.save();
-  ctx.fillStyle='rgba(10,8,6,0.82)'; ctx.fillRect(0,0,W,H);
+  ctx.fillStyle='rgba(10,8,6,0.86)'; ctx.fillRect(0,0,W,H);
+
+  // ── capçalera
   ctx.textAlign='center';
+  ctx.fillStyle='#f2c14e'; ctx.font='bold 54px ui-monospace,monospace';
+  ctx.fillText('CAGA TIÓ', W/2, H*0.15);
 
-  ctx.fillStyle='#f2c14e'; ctx.font='bold 62px ui-monospace,monospace';
-  ctx.fillText('CAGA TIÓ', W/2, H*0.27);
+  ctx.fillStyle='#8a7a68'; ctx.font='13px ui-monospace,monospace';
+  ctx.fillText('ARCADE DE NADAL', W/2, H*0.205);
 
-  ctx.fillStyle='#8a7a68'; ctx.font='15px ui-monospace,monospace';
-  ctx.fillText('ARCADE DE NADAL', W/2, H*0.32);
+  ctx.fillStyle='#a89478'; ctx.font='13px ui-monospace,monospace';
+  ctx.fillText('El tronc amb barretina, potes i manta que caga regals', W/2, H*0.25);
 
-  ctx.fillStyle='#d9cbb8'; ctx.font='17px ui-monospace,monospace';
+  // ── el Tió, protagonista
+  drawTio(225, -62, 0.85, false);
+  ctx.textAlign='center';
+  ctx.fillStyle='rgba(242,193,78,0.6)'; ctx.font='bold 12px ui-monospace,monospace';
+  ctx.fillText('EL TIÓ', 675, H*0.735);
+
+  // ── com es juga (columna esquerra)
+  ctx.textAlign='left';
+  ctx.fillStyle='#d9cbb8'; ctx.font='15px ui-monospace,monospace';
   const lines = [
-    '1 · Toca les mandarines per omplir la panxa.',
-    '2 · Quan estigui ple, toca la barra al moment just.',
-    '3 · Torrons i neules sumen. Les arengades resten.',
+    '1 · Toca les mandarines',
+    '     per omplir la panxa.',
+    '2 · Quan estigui ple, toca',
+    '     la barra al moment just.',
+    '3 · Torrons i neules sumen.',
+    '     Les arengades resten.',
   ];
-  lines.forEach((l,i)=> ctx.fillText(l, W/2, H*0.44 + i*30));
+  lines.forEach((l,i)=> ctx.fillText(l, 64, H*0.42 + i*26));
 
-  ctx.fillStyle='#7f6f5e'; ctx.font='italic 15px ui-monospace,monospace';
-  ctx.fillText('“Caga tió, caga torrons, no caguis arengades que són salades!”', W/2, H*0.60);
+  ctx.fillStyle='#7f6f5e'; ctx.font='italic 12px ui-monospace,monospace';
+  ctx.fillText('“Caga tió, caga torrons, no caguis', 64, H*0.685);
+  ctx.fillText('  arengades que són salades!”', 64, H*0.715);
 
+  // ── crida a començar
+  ctx.textAlign='center';
   const pulse = 0.55 + 0.45*Math.sin(now()*3);
   ctx.globalAlpha = pulse;
-  ctx.fillStyle='#6fbf5a'; ctx.font='bold 24px ui-monospace,monospace';
-  ctx.fillText('[ ESPAI o CLIC per començar ]', W/2, H*0.73);
+  ctx.fillStyle='#6fbf5a'; ctx.font='bold 22px ui-monospace,monospace';
+  ctx.fillText('[ ESPAI o CLIC per començar ]', W/2, H*0.79);
   ctx.globalAlpha=1;
 
   ctx.fillStyle='#4e443a'; ctx.font='12px ui-monospace,monospace';
-  ctx.fillText('90 segons · 3 nits · 1 tronc', W/2, H*0.80);
+  ctx.fillText('90 segons · 3 nits · M per silenciar', W/2, H*0.86);
   ctx.restore();
 }
 
@@ -627,12 +804,13 @@ function render(){
   }
   drawBackground();
   drawLoot();
-  drawTio();
+  if(S.mode !== 'intro') drawTio();
   drawOranges();
   drawParts();
   drawRhythmBar();
   drawFloats();
   drawHUD();
+  drawMusicIcon();
 
   if(S.flash>0){
     ctx.fillStyle=`rgba(242,193,78,${S.flash*0.22})`;
@@ -663,6 +841,7 @@ cv.addEventListener('pointerdown', ev => {
 }, {passive:false});
 
 window.addEventListener('keydown', ev => {
+  if(ev.key === 'm' || ev.key === 'M'){ musicToggle(); return; }
   if(ev.code==='Space' || ev.code==='Enter'){
     ev.preventDefault();
     if(S.mode==='intro') startGame();

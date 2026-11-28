@@ -26,8 +26,16 @@ cagador* → *Tió en pràctica* → *Mestre Tió* → *Llegenda del Caga Tió*.
 
 ## Stack
 
-HTML + CSS + JavaScript vanilla, tot en un `index.html` (≈23 KB, sense dependències, sense
-xarxa). Canvas 2D, WebAudio per als efectes, suport de punter i teclat (mòbil inclòs).
+HTML + CSS + JavaScript vanilla, tot en un `index.html` (≈28 KB, sense dependències, sense
+xarxa). Canvas 2D, WebAudio per als efectes **i per a la música procedural** (melodia i baix
+sintetitzats en directe, cap fitxer d'àudio), suport de punter i teclat (mòbil inclòs).
+
+## Controls
+
+- **Tocar / clicar** — alimentar i tocar el Tió.
+- **ESPai** — tocar quan la barra de ritme és a la zona.
+- **M** o la icona ♪ (baix a l'esquerra) — silenciar la música.
+- `?debug=1` a la URL exposa `window.__game()` per inspeccionar l'estat.
 
 ## Desenvolupament local
 

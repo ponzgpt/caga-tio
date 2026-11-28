@@ -68,4 +68,11 @@ docker build -t caga-tio:latest .
 - **Test headless:** el navegador del harness throttlea `requestAnimationFrame` si la pestaña no está
   al frente; por eso la verificación fiable es `tests/logic.test.js` con reloj virtual, no screenshots.
 - **Deploy:** `rsync` a `syl@72.61.146.220:~/apps/caga-tio/` y `sudo docker build`; el servicio corre
-  en la red overlay `dokploy-network` con labels de Traefik (provider swarm).
+  en la red overlay `dokploy-network` con labels de Traefik (provider swarm). Sin `rsync` local, usar
+  `tar -czf - . | ssh vps-javier 'tar -xzf - -C ~/apps/caga-tio'`.
+- **Música:** `MUSIC` es un secuenciador de 32 corxeras (melodía + bajo) sintetizado con WebAudio; no
+  hay ficheros de audio. Arranca en `startGame()` (gesto del usuario, política de autoplay) y se
+  silencia con `M` o la icona ♪. `musicStart()` hace `resume()` si el contexto está suspendido.
+- **drawTio(ox, oy, sc, meter):** admite desplazamiento, escala y ocultar la barra de panza. La intro
+  dibuja su propia copia (`drawTio(225, -62, 0.85, false)`); `render()` omite el Tió de fondo cuando
+  `S.mode==='intro'` para que no se duplique.
