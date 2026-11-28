@@ -1,0 +1,11 @@
+{
+  "name": "caga-tio",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Caga Tió — mini arcade game sobre la tradició nadalenca catalana. Vanilla JS, un sol fitxer, sense dependències.",
+  "scripts": {
+    "test": "node tests/logic.test.js",
+    "serve": "python3 -m http.server 8080"
+  },
+  "license": "MIT"
+}
