@@ -854,7 +854,7 @@ window.addEventListener('keydown', ev => {
 document.addEventListener('visibilitychange', () => { last = performance.now(); });
 
 // Hook de depuració: només amb ?debug a la URL
-if (location.search.includes('debug')) { window.__game = () => S; }
+if (location.search.includes('debug')) { window.__game = () => S; window.__music = () => MUSIC; window.__ac = () => AC; }
 
 })();
 </script>
