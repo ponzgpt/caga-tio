@@ -1,0 +1,683 @@
+<!DOCTYPE html>
+<html lang="ca">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Caga Tió — Arcade de Nadal</title>
+<meta name="description" content="Mini joc arcade sobre el Caga Tió: alimenta'l, toca'l i recull els torrons. Compte amb les arengades!">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🪵</text></svg>">
+<style>
+  :root{
+    --bg:#100e0c; --ink:#f6ecdd; --gold:#f2c14e; --wood:#a9713a;
+    --red:#c0392b; --green:#6fbf5a; --dim:#8a7a68;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);
+    font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow:hidden}
+  #wrap{position:fixed;inset:0;display:grid;place-items:center;padding:8px}
+  canvas{display:block;touch-action:none;cursor:pointer;border-radius:14px;
+    width:min(100%, calc((100dvh - 16px) * 900 / 620));
+    height:auto;aspect-ratio:900/620;
+    box-shadow:0 0 0 1px #2a2018, 0 24px 60px -20px #000}
+  #note{position:fixed;bottom:6px;left:0;right:0;text-align:center;
+    font-size:11px;color:#5b4f42;pointer-events:none;letter-spacing:.06em}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="c" width="900" height="620"></canvas></div>
+<script>
+(() => {
+"use strict";
+
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+const W = cv.width, H = cv.height;
+
+// ── Config ────────────────────────────────────────────────────────────
+const CFG = {
+  duration: 90,            // segons de partida
+  feedPerOrange: 14,        // panxa per mandarina
+  bellyMax: 100,
+  comboWindow: 2.2,        // s per mantenir combo
+  speeds: [0.62, 0.80, 1.02],  // velocitat del marc per ronda
+  roundLen: 30,            // s per ronda
+};
+
+// ── Estat ─────────────────────────────────────────────────────────────
+let S = null;
+function reset(){
+  S = {
+    mode:'intro',        // intro | play | over
+    phase:'feed',        // feed | whack | penalty
+    t:0, left:CFG.duration,
+    score:0, combo:0, best:0, lastHitAt:-99,
+    belly:0, round:0,
+    oranges:[], loot:[], parts:[], floats:[],
+    marker:0, markerDir:1, markerSpeed:CFG.speeds[0],
+    penaltyUntil:0, shake:0, tioMood:0,
+    hits:0, perfects:0, arengades:0,
+    flash:0,
+  };
+  spawnOranges(6);
+}
+
+// ── Utils ─────────────────────────────────────────────────────────────
+const rnd  = (a,b) => a + Math.random()*(b-a);
+const clamp= (v,a,b) => Math.max(a,Math.min(b,v));
+const lerp = (a,b,t) => a + (b-a)*t;
+const now  = () => performance.now()/1000;
+
+reset();   // after helpers: spawnOranges() needs rnd()
+
+function spawnOranges(n){
+  for(let i=0;i<n;i++){
+    S.oranges.push({
+      x: rnd(90, W-90), y: rnd(H*0.38, H*0.66),
+      r: rnd(17,23), phase: rnd(0,6.28),
+      vy: rnd(-14,-6), life: rnd(7,11), age:0,
+    });
+  }
+}
+
+// ── So (WebAudio, sense assets) ───────────────────────────────────────
+let AC=null;
+function beep(freq, dur=0.09, type='square', gain=0.035){
+  try{
+    if(!AC) AC = new (window.AudioContext||window.webkitAudioContext)();
+    const o=AC.createOscillator(), g=AC.createGain();
+    o.type=type; o.frequency.value=freq;
+    g.gain.value=gain;
+    o.connect(g); g.connect(AC.destination);
+    const t=AC.currentTime;
+    g.gain.setValueAtTime(gain,t);
+    g.gain.exponentialRampToValueAtTime(0.0001,t+dur);
+    o.start(t); o.stop(t+dur+0.02);
+  }catch(e){}
+}
+const sfx = {
+  feed : () => beep(520,0.07,'triangle',0.03),
+  good : () => { beep(660,0.08,'square',0.035); setTimeout(()=>beep(880,0.08,'square',0.03),70); },
+  perf : () => { beep(784,0.07,'square',0.04); setTimeout(()=>beep(1046,0.08,'square',0.035),65); setTimeout(()=>beep(1318,0.1,'square',0.03),130); },
+  bad  : () => { beep(160,0.18,'sawtooth',0.04); },
+  over : () => { beep(392,0.12,'triangle',0.04); setTimeout(()=>beep(294,0.2,'triangle',0.035),140); },
+};
+
+// ── Entrada ───────────────────────────────────────────────────────────
+function canvasPoint(ev){
+  const r = cv.getBoundingClientRect();
+  const cx = (ev.touches ? ev.touches[0].clientX : ev.clientX);
+  const cy = (ev.touches ? ev.touches[0].clientY : ev.clientY);
+  return { x: (cx-r.left)*(W/r.width), y: (cy-r.top)*(H/r.height) };
+}
+
+function onTap(x,y){
+  if(S.mode==='intro'){ startGame(); return; }
+  if(S.mode==='over'){ reset(); startGame(); return; }
+  if(S.mode!=='play') return;
+
+  if(S.phase==='whack'){ resolveWhack(); return; }
+  if(S.phase==='penalty') return;
+
+  // feed: buscar mandarina sota el dit
+  for(let i=S.oranges.length-1;i>=0;i--){
+    const o=S.oranges[i];
+    if(Math.hypot(o.x-x,o.y-y) < o.r+26){
+      S.oranges.splice(i,1);
+      feed(o.x,o.y);
+      return;
+    }
+  }
+}
+
+function feed(x,y){
+  S.belly = clamp(S.belly + CFG.feedPerOrange, 0, CFG.bellyMax);
+  S.score += 5;
+  burst(x,y,'#f39c12',7);
+  S.floats.push({x,y,text:'+5',color:'#f39c12',t:0});
+  sfx.feed();
+  if(S.belly >= CFG.bellyMax) enterWhack();
+}
+
+function enterWhack(){
+  S.phase='whack';
+  S.marker = 0; S.markerDir = 1;
+  S.markerSpeed = CFG.speeds[Math.min(S.round,2)];
+  S.shake = 6;
+  beep(330,0.1,'triangle',0.03);
+}
+
+const ZONE = { start:0.70, end:0.85 };     // zona bona
+const PERF = { start:0.755, end:0.795 };   // zona perfecta
+
+function resolveWhack(){
+  const m = S.marker;
+  const inPerfect = m>=PERF.start && m<=PERF.end;
+  const inGood    = m>=ZONE.start && m<=ZONE.end;
+
+  const tioX = W/2, tioY = H*0.52;
+
+  if(inPerfect){
+    S.combo++; S.perfects++; S.hits++;
+    S.best = Math.max(S.best,S.combo);
+    const mult = 1 + Math.min(S.combo,8)*0.25;
+    const pts = Math.round(150*mult);
+    S.score += pts;
+    S.floats.push({x:tioX,y:tioY-40,text:'CAGA TIÓ! +'+pts,color:'#f2c14e',t:0,big:true});
+    dropLoot(true, 3);
+    burst(tioX, tioY+30, '#f2c14e', 26);
+    S.flash = 0.35;
+    sfx.perf();
+  } else if(inGood){
+    S.combo++; S.hits++;
+    S.best = Math.max(S.best,S.combo);
+    const mult = 1 + Math.min(S.combo,8)*0.2;
+    const pts = Math.round(80*mult);
+    S.score += pts;
+    S.floats.push({x:tioX,y:tioY-40,text:'+'+pts,color:'#6fbf5a',t:0});
+    dropLoot(false, 2);
+    burst(tioX, tioY+30, '#a9713a', 14);
+    sfx.good();
+  } else {
+    S.combo = 0;
+    S.arengades++;
+    S.score = Math.max(0, S.score-40);
+    S.floats.push({x:tioX,y:tioY-40,text:'ARENGADA! −40',color:'#7f8c8d',t:0});
+    burst(tioX, tioY+30, '#7f8c8d', 12);
+    sfx.bad();
+    if(S.arengades % 3 === 0){ S.phase='penalty'; S.penaltyUntil = S.t + 1.8; S.shake=10; }
+  }
+
+  S.belly = 0;
+  S.tioMood = 1;
+  if(S.phase!=='penalty'){ S.phase='feed'; spawnOranges(2); }
+}
+
+function dropLoot(perfect, n){
+  for(let i=0;i<n;i++){
+    const kinds = perfect ? ['torro','torro','neula'] : ['neula','neula','torro'];
+    const k = kinds[(Math.random()*kinds.length)|0];
+    S.loot.push({
+      x: W/2 + rnd(-60,60), y: H*0.56,
+      vx: rnd(-90,90), vy: rnd(-330,-190),
+      k, rot: rnd(-0.6,0.6), vr: rnd(-4,4), age:0, life:2.2,
+    });
+  }
+}
+
+function burst(x,y,color,n){
+  for(let i=0;i<n;i++){
+    const a = rnd(0,Math.PI*2), sp = rnd(40,260);
+    S.parts.push({x,y,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp-60,
+      r:rnd(1.5,4),life:rnd(0.35,0.85),age:0,color});
+  }
+}
+
+function startGame(){ S.mode='play'; S.phase='feed'; S.t=0; S.left=CFG.duration;
+  if(!AC){ try{ AC=new (window.AudioContext||window.webkitAudioContext)(); }catch(e){} }
+}
+
+// ── Update ────────────────────────────────────────────────────────────
+function update(dt){
+  if(S.mode!=='play'){
+    // animació d'fons a intro/over
+    S.oranges.forEach(o=>{ o.phase+=dt*2; });
+    return;
+  }
+
+  S.t += dt;
+  S.left = Math.max(0, CFG.duration - S.t);
+  S.round = Math.min(2, Math.floor(S.t / CFG.roundLen));
+  S.flash = Math.max(0, S.flash - dt*2.5);
+  S.shake = Math.max(0, S.shake - dt*22);
+  S.tioMood = Math.max(0, S.tioMood - dt*0.9);
+
+  if(S.left <= 0){ S.mode='over'; sfx.over(); return; }
+
+  if(S.phase==='penalty'){
+    if(S.t >= S.penaltyUntil){ S.phase='feed'; spawnOranges(3); }
+  }
+
+  // mandarines
+  for(let i=S.oranges.length-1;i>=0;i--){
+    const o=S.oranges[i];
+    o.age += dt; o.phase += dt*2.2;
+    o.y += o.vy*dt;
+    if(o.age > o.life || o.y < H*0.30){ S.oranges.splice(i,1); }
+  }
+  if(S.phase==='feed' && S.oranges.length < 8 && Math.random() < dt*2.6) spawnOranges(1);
+
+  // marc de ritme
+  if(S.phase==='whack'){
+    S.marker += S.markerDir * S.markerSpeed * dt;
+    if(S.marker > 1){ S.marker = 1; S.markerDir = -1; }
+    if(S.marker < 0){ S.marker = 0; S.markerDir = 1; }
+  }
+
+  // loot
+  for(let i=S.loot.length-1;i>=0;i--){
+    const l=S.loot[i];
+    l.age += dt; l.vy += 900*dt;
+    l.x += l.vx*dt; l.y += l.vy*dt; l.rot += l.vr*dt;
+    if(l.y > H*0.80){ l.y = H*0.80; l.vy *= -0.42; l.vx *= 0.7; }
+    if(l.age > l.life) S.loot.splice(i,1);
+  }
+
+  // partícules
+  for(let i=S.parts.length-1;i>=0;i--){
+    const p=S.parts[i];
+    p.age += dt; p.vy += 700*dt;
+    p.x += p.vx*dt; p.y += p.vy*dt;
+    if(p.age > p.life) S.parts.splice(i,1);
+  }
+
+  // textos flotants
+  for(let i=S.floats.length-1;i>=0;i--){
+    const f=S.floats[i]; f.t += dt;
+    if(f.t > 1.4) S.floats.splice(i,1);
+  }
+}
+
+// ── Dibuix ────────────────────────────────────────────────────────────
+function drawBackground(){
+  const g = ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,'#171310'); g.addColorStop(0.55,'#120f0c'); g.addColorStop(1,'#0b0908');
+  ctx.fillStyle=g; ctx.fillRect(0,0,W,H);
+
+  // terra de fusta
+  ctx.save();
+  ctx.fillStyle='#1c1510';
+  ctx.fillRect(0,H*0.78,W,H*0.22);
+  ctx.strokeStyle='rgba(169,113,58,0.10)'; ctx.lineWidth=2;
+  for(let x=0;x<W;x+=64){
+    ctx.beginPath(); ctx.moveTo(x,H*0.78); ctx.lineTo(x-20,H); ctx.stroke();
+  }
+  ctx.restore();
+
+  // estrelles
+  ctx.save();
+  for(let i=0;i<40;i++){
+    const x=(i*211)%W, y=(i*137)%(H*0.5);
+    const a=0.10+0.10*Math.sin(now()*1.4+i);
+    ctx.fillStyle=`rgba(246,236,221,${a})`;
+    ctx.fillRect(x,y,2,2);
+  }
+  ctx.restore();
+}
+
+function drawTio(){
+  const cx = W/2;
+  const baseY = H*0.70;
+  const wobble = S.phase==='whack' ? Math.sin(now()*22)*3 : Math.sin(now()*2)*1.2;
+  const angry = S.phase === 'penalty';
+
+  ctx.save();
+  ctx.translate(cx + (S.shake? rnd(-S.shake,S.shake):0), baseY + wobble);
+
+  // ombra
+  ctx.fillStyle='rgba(0,0,0,0.45)';
+  ctx.beginPath(); ctx.ellipse(0, 26, 132, 20, 0, 0, 7); ctx.fill();
+
+  // tronc
+  const w=250, h=112, r=52, y=-h/2;
+  const g = ctx.createLinearGradient(0,y,0,y+h);
+  g.addColorStop(0,'#b57c42'); g.addColorStop(0.5,'#96622f'); g.addColorStop(1,'#6d4522');
+  ctx.fillStyle=g;
+  roundRect(-w/2, y, w, h, r); ctx.fill();
+
+  // escorça
+  ctx.strokeStyle='rgba(60,38,18,0.55)'; ctx.lineWidth=3;
+  for(let i=-3;i<=3;i++){
+    const yy = y + h*0.5 + i*15;
+    ctx.beginPath(); ctx.moveTo(-w/2+40, yy); ctx.quadraticCurveTo(0, yy+6, w/2-40, yy); ctx.stroke();
+  }
+
+  // anells dels extrems
+  ctx.strokeStyle='rgba(60,38,18,0.7)'; ctx.lineWidth=4;
+  ctx.beginPath(); ctx.ellipse(-w/2+22, 0, 15, 46, 0, 0, 7); ctx.stroke();
+  ctx.beginPath(); ctx.ellipse( w/2-22, 0, 15, 46, 0, 0, 7); ctx.stroke();
+
+  // cara
+  const eyeY = -16;
+  ctx.fillStyle='#1a1208';
+  // ulls
+  ctx.beginPath(); ctx.arc(-38, eyeY, 9, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.arc( 38, eyeY, 9, 0, 7); ctx.fill();
+  // brillo
+  ctx.fillStyle='rgba(255,255,255,0.85)';
+  ctx.beginPath(); ctx.arc(-35, eyeY-3, 3, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.arc( 41, eyeY-3, 3, 0, 7); ctx.fill();
+
+  // celles
+  ctx.strokeStyle='#1a1208'; ctx.lineWidth=5; ctx.lineCap='round';
+  ctx.beginPath(); ctx.moveTo(-52,eyeY-20); ctx.lineTo(-26,eyeY-16+(angry?6:0)); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo( 52,eyeY-20); ctx.lineTo( 26,eyeY-16+(angry?6:0)); ctx.stroke();
+
+  // boca
+  ctx.beginPath();
+  if(angry){ // emprenyat
+    ctx.lineWidth=6; ctx.strokeStyle='#1a1208';
+    ctx.moveTo(-26, 26); ctx.quadraticCurveTo(0, 10, 26, 26); ctx.stroke();
+  } else if(S.belly > 70 || S.tioMood > 0.4){
+    ctx.ellipse(0, 24, 30, 20, 0, 0, Math.PI); ctx.fillStyle='#2b1a0c'; ctx.fill();
+  } else {
+    ctx.lineWidth=6; ctx.strokeStyle='#1a1208';
+    ctx.moveTo(-22, 18); ctx.quadraticCurveTo(0, 36, 22, 18); ctx.stroke();
+  }
+
+  // barretina (manta vermella)
+  ctx.save();
+  ctx.translate(0, y+4);
+  const bg = ctx.createLinearGradient(0,-26,0,18);
+  bg.addColorStop(0,'#d94a3d'); bg.addColorStop(1,'#a82f26');
+  ctx.fillStyle=bg;
+  ctx.beginPath();
+  ctx.moveTo(-w/2-6, 10);
+  ctx.quadraticCurveTo(0, -34, w/2+6, 10);
+  ctx.lineTo(w/2+2, 22);
+  ctx.quadraticCurveTo(0, -16, -w/2-2, 22);
+  ctx.closePath(); ctx.fill();
+  // sanefa
+  ctx.fillStyle='rgba(242,193,78,0.9)';
+  ctx.fillRect(-w/2-2, 18, w+4, 5);
+  ctx.restore();
+
+  // barra de la panxa
+  drawBellyMeter(0, 78);
+
+  ctx.restore();
+}
+
+function drawBellyMeter(x,y){
+  const w=250, h=13;
+  ctx.save();
+  ctx.translate(x-w/2, y);
+  ctx.fillStyle='rgba(0,0,0,0.55)';
+  roundRect(0,0,w,h,7); ctx.fill();
+  const p = S.belly/CFG.bellyMax;
+  const g = ctx.createLinearGradient(0,0,w,0);
+  g.addColorStop(0,'#6fbf5a'); g.addColorStop(0.7,'#f2c14e'); g.addColorStop(1,'#e67e22');
+  ctx.fillStyle=g;
+  if(p>0){ roundRect(2,2,(w-4)*p,h-4,5); ctx.fill(); }
+  ctx.strokeStyle='#3a2c20'; ctx.lineWidth=1.5;
+  roundRect(0,0,w,h,7); ctx.stroke();
+
+  ctx.fillStyle='#8a7a68'; ctx.font='11px ui-monospace,monospace';
+  ctx.textAlign='left'; ctx.fillText('PANXA', 0, -7);
+  if(p>=1){
+    ctx.fillStyle='#f2c14e'; ctx.textAlign='right';
+    ctx.fillText('A TOCAR!', w, -7);
+  }
+  ctx.restore();
+}
+
+function drawRhythmBar(){
+  if(S.phase!=='whack') return;
+  const w = 560, h = 34, x = (W-w)/2, y = H*0.885;
+
+  ctx.save();
+  // fons
+  ctx.fillStyle='rgba(0,0,0,0.6)';
+  roundRect(x-4, y-4, w+8, h+8, 12); ctx.fill();
+  ctx.fillStyle='#241b14';
+  roundRect(x, y, w, h, 8); ctx.fill();
+
+  // zona bona
+  ctx.fillStyle='rgba(111,191,90,0.28)';
+  ctx.fillRect(x + w*ZONE.start, y, w*(ZONE.end-ZONE.start), h);
+  // zona perfecta
+  ctx.fillStyle='rgba(242,193,78,0.65)';
+  ctx.fillRect(x + w*PERF.start, y, w*(PERF.end-PERF.start), h);
+
+  // marc
+  const mx = x + w*S.marker;
+  ctx.fillStyle='#f6ecdd';
+  ctx.fillRect(mx-2, y-6, 4, h+12);
+  ctx.fillStyle='#f2c14e';
+  ctx.fillRect(mx-1, y-6, 2, h+12);
+
+  // etiquetes
+  ctx.fillStyle='#8a7a68'; ctx.font='12px ui-monospace,monospace';
+  ctx.textAlign='center';
+  ctx.fillText('ESPai / clic per TOCAR', W/2, y-14);
+  ctx.restore();
+}
+
+function drawOranges(){
+  S.oranges.forEach(o=>{
+    const bob = Math.sin(o.phase)*4;
+    ctx.save(); ctx.translate(o.x, o.y+bob);
+    // halo
+    ctx.fillStyle='rgba(243,156,18,0.10)';
+    ctx.beginPath(); ctx.arc(0,0,o.r+10,0,7); ctx.fill();
+    // cos
+    const g=ctx.createRadialGradient(-o.r*0.3,-o.r*0.35,1,0,0,o.r);
+    g.addColorStop(0,'#ffb84d'); g.addColorStop(1,'#e07b13');
+    ctx.fillStyle=g;
+    ctx.beginPath(); ctx.arc(0,0,o.r,0,7); ctx.fill();
+    // brillo
+    ctx.fillStyle='rgba(255,255,255,0.35)';
+    ctx.beginPath(); ctx.arc(-o.r*0.3,-o.r*0.35,o.r*0.28,0,7); ctx.fill();
+    // fulla
+    ctx.fillStyle='#4e9a3f';
+    ctx.beginPath(); ctx.ellipse(o.r*0.35,-o.r*0.95,o.r*0.45,o.r*0.2,-0.7,0,7); ctx.fill();
+    ctx.restore();
+  });
+}
+
+function drawLoot(){
+  S.loot.forEach(l=>{
+    ctx.save();
+    const a = clamp(1 - Math.max(0,l.age-l.life+0.5)/0.5, 0, 1);
+    ctx.globalAlpha = a;
+    ctx.translate(l.x,l.y); ctx.rotate(l.rot);
+    if(l.k==='torro'){
+      ctx.fillStyle='#f3e7cf'; roundRect(-17,-10,34,20,4); ctx.fill();
+      ctx.fillStyle='#8b5a2b'; roundRect(-17,-10,34,7,3); ctx.fill();
+      ctx.fillStyle='#c9a227'; ctx.beginPath(); ctx.arc(0,3,4,0,7); ctx.fill();
+    } else {
+      ctx.fillStyle='#e8d7b4'; roundRect(-19,-7,38,14,6); ctx.fill();
+      ctx.strokeStyle='#c2ab80'; ctx.lineWidth=1.5;
+      ctx.beginPath(); ctx.moveTo(-15,0); ctx.lineTo(15,0); ctx.stroke();
+    }
+    ctx.restore();
+  });
+}
+
+function drawParts(){
+  S.parts.forEach(p=>{
+    const a = 1 - p.age/p.life;
+    ctx.globalAlpha = clamp(a,0,1);
+    ctx.fillStyle = p.color;
+    ctx.beginPath(); ctx.arc(p.x,p.y,p.r,0,7); ctx.fill();
+    ctx.globalAlpha = 1;
+  });
+}
+
+function drawFloats(){
+  S.floats.forEach(f=>{
+    const p = f.t/1.4;
+    ctx.save();
+    ctx.globalAlpha = clamp(1-p,0,1);
+    ctx.fillStyle = f.color;
+    ctx.font = (f.big?'bold 26px':'bold 17px')+' ui-monospace,monospace';
+    ctx.textAlign='center';
+    ctx.fillText(f.text, f.x, f.y - p*46);
+    ctx.restore();
+  });
+}
+
+function drawHUD(){
+  // puntuació
+  ctx.save();
+  ctx.textAlign='left'; ctx.textBaseline='top';
+  ctx.fillStyle='#f6ecdd'; ctx.font='bold 30px ui-monospace,monospace';
+  ctx.fillText(String(S.score).padStart(4,'0'), 24, 20);
+  ctx.fillStyle='#6b5c4c'; ctx.font='11px ui-monospace,monospace';
+  ctx.fillText('PUNTS', 24, 54);
+
+  // temps
+  ctx.textAlign='center';
+  ctx.fillStyle= S.left<15 ? '#e74c3c' : '#f6ecdd';
+  ctx.font='bold 22px ui-monospace,monospace';
+  const mm = Math.floor(S.left/60), ss = Math.floor(S.left%60);
+  ctx.fillText(`${mm}:${String(ss).padStart(2,'0')}`, W/2, 22);
+
+  // ronda
+  ctx.fillStyle='#6b5c4c'; ctx.font='11px ui-monospace,monospace';
+  ctx.fillText('NIT '+ (S.round+1) +' / 3', W/2, 50);
+
+  // combo
+  if(S.combo>1){
+    ctx.textAlign='right';
+    ctx.fillStyle='#f2c14e'; ctx.font='bold 24px ui-monospace,monospace';
+    ctx.fillText('x'+S.combo, W-24, 20);
+    ctx.fillStyle='#6b5c4c'; ctx.font='11px ui-monospace,monospace';
+    ctx.fillText('COMBO', W-24, 50);
+  } else {
+    ctx.textAlign='right'; ctx.fillStyle='#6b5c4c'; ctx.font='11px ui-monospace,monospace';
+    ctx.fillText('MILLOR x'+S.best, W-24, 24);
+  }
+  ctx.restore();
+}
+
+function drawIntro(){
+  ctx.save();
+  ctx.fillStyle='rgba(10,8,6,0.82)'; ctx.fillRect(0,0,W,H);
+  ctx.textAlign='center';
+
+  ctx.fillStyle='#f2c14e'; ctx.font='bold 62px ui-monospace,monospace';
+  ctx.fillText('CAGA TIÓ', W/2, H*0.27);
+
+  ctx.fillStyle='#8a7a68'; ctx.font='15px ui-monospace,monospace';
+  ctx.fillText('ARCADE DE NADAL', W/2, H*0.32);
+
+  ctx.fillStyle='#d9cbb8'; ctx.font='17px ui-monospace,monospace';
+  const lines = [
+    '1 · Toca les mandarines per omplir la panxa.',
+    '2 · Quan estigui ple, toca la barra al moment just.',
+    '3 · Torrons i neules sumen. Les arengades resten.',
+  ];
+  lines.forEach((l,i)=> ctx.fillText(l, W/2, H*0.44 + i*30));
+
+  ctx.fillStyle='#7f6f5e'; ctx.font='italic 15px ui-monospace,monospace';
+  ctx.fillText('“Caga tió, caga torrons, no caguis arengades que són salades!”', W/2, H*0.60);
+
+  const pulse = 0.55 + 0.45*Math.sin(now()*3);
+  ctx.globalAlpha = pulse;
+  ctx.fillStyle='#6fbf5a'; ctx.font='bold 24px ui-monospace,monospace';
+  ctx.fillText('[ ESPAI o CLIC per començar ]', W/2, H*0.73);
+  ctx.globalAlpha=1;
+
+  ctx.fillStyle='#4e443a'; ctx.font='12px ui-monospace,monospace';
+  ctx.fillText('90 segons · 3 nits · 1 tronc', W/2, H*0.80);
+  ctx.restore();
+}
+
+function rankFor(s){
+  if(s>=3000) return {t:'LLEGENDA DEL CAGA TIÓ', c:'#f2c14e'};
+  if(s>=1500) return {t:'MESTRE TIÓ', c:'#6fbf5a'};
+  if(s>=700)  return {t:'TIÓ EN PRÀCTICA', c:'#d9cbb8'};
+  return {t:'APRENENT DE CAGADOR', c:'#8a7a68'};
+}
+
+function drawOver(){
+  ctx.save();
+  ctx.fillStyle='rgba(10,8,6,0.88)'; ctx.fillRect(0,0,W,H);
+  ctx.textAlign='center';
+
+  ctx.fillStyle='#8a7a68'; ctx.font='14px ui-monospace,monospace';
+  ctx.fillText('S’HA ACABAT LA NIT', W/2, H*0.20);
+
+  ctx.fillStyle='#f6ecdd'; ctx.font='bold 84px ui-monospace,monospace';
+  ctx.fillText(String(S.score), W/2, H*0.36);
+
+  const r = rankFor(S.score);
+  ctx.fillStyle=r.c; ctx.font='bold 26px ui-monospace,monospace';
+  ctx.fillText(r.t, W/2, H*0.44);
+
+  ctx.fillStyle='#9c8c79'; ctx.font='15px ui-monospace,monospace';
+  ctx.fillText(`Torrons perfectes: ${S.perfects}   ·   Tocs bons: ${S.hits}   ·   Arengades: ${S.arengades}`, W/2, H*0.53);
+  ctx.fillText(`Combo màxim: x${S.best}`, W/2, H*0.58);
+
+  const pulse = 0.55 + 0.45*Math.sin(now()*3);
+  ctx.globalAlpha=pulse;
+  ctx.fillStyle='#6fbf5a'; ctx.font='bold 22px ui-monospace,monospace';
+  ctx.fillText('[ ESPAI o CLIC per tornar-hi ]', W/2, H*0.70);
+  ctx.globalAlpha=1;
+
+  ctx.fillStyle='#4e443a'; ctx.font='12px ui-monospace,monospace';
+  ctx.fillText('Bones festes 🎄', W/2, H*0.78);
+  ctx.restore();
+}
+
+function roundRect(x,y,w,h,r){
+  ctx.beginPath();
+  ctx.moveTo(x+r,y);
+  ctx.arcTo(x+w,y,x+w,y+h,r);
+  ctx.arcTo(x+w,y+h,x,y+h,r);
+  ctx.arcTo(x,y+h,x,y,r);
+  ctx.arcTo(x,y,x+w,y,r);
+  ctx.closePath();
+}
+
+function render(){
+  ctx.save();
+  if(S.shake>0.1){
+    ctx.translate(rnd(-S.shake,S.shake)*0.5, rnd(-S.shake,S.shake)*0.5);
+  }
+  drawBackground();
+  drawLoot();
+  drawTio();
+  drawOranges();
+  drawParts();
+  drawRhythmBar();
+  drawFloats();
+  drawHUD();
+
+  if(S.flash>0){
+    ctx.fillStyle=`rgba(242,193,78,${S.flash*0.22})`;
+    ctx.fillRect(0,0,W,H);
+  }
+  ctx.restore();
+
+  if(S.mode==='intro') drawIntro();
+  if(S.mode==='over')  drawOver();
+}
+
+// ── Bucle ─────────────────────────────────────────────────────────────
+let last = performance.now();
+function loop(ts){
+  const dt = Math.min(0.05, (ts-last)/1000);
+  last = ts;
+  update(dt);
+  render();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+// ── Esdeveniments ─────────────────────────────────────────────────────
+cv.addEventListener('pointerdown', ev => {
+  ev.preventDefault();
+  const p = canvasPoint(ev);
+  onTap(p.x, p.y);
+}, {passive:false});
+
+window.addEventListener('keydown', ev => {
+  if(ev.code==='Space' || ev.code==='Enter'){
+    ev.preventDefault();
+    if(S.mode==='intro') startGame();
+    else if(S.mode==='over'){ reset(); startGame(); }
+    else if(S.phase==='whack') resolveWhack();
+  }
+});
+
+// pausa en perdre el focus
+document.addEventListener('visibilitychange', () => { last = performance.now(); });
+
+// Hook de depuració: només amb ?debug a la URL
+if (location.search.includes('debug')) { window.__game = () => S; }
+
+})();
+</script>
+</body>
+</html>
